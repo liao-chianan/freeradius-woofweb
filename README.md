@@ -67,7 +67,6 @@ wget -O install.sh https://raw.githubusercontent.com/liao-chianan/freeradius-woo
 - **回溯**：每次更新或回溯前的備份保留最近 10 份，可從頁面重新安裝備份中的程式（設定與資料維持現狀）
 - **校驗**：下載 GitHub 上同一版本，逐一比對已安裝的程式檔（SHA-256）
 - **匯出設定**：再次輸入密碼後下載 .tar.gz，內含金鑰與私鑰，請妥善保存
-- 專案為 private 時，可在頁面產生唯讀的部署金鑰（deploy key）加到 GitHub；公開專案不需要
 
 發行新版本：更新 `VERSION` 與 `CHANGELOG.md`（「## X.Y.Z (日期)」一段），提交後打上 `vX.Y.Z` 標籤並推送。
 
