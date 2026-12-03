@@ -196,6 +196,16 @@ authorize {
 	}
 
 	if (&outer.session-state:Tmp-String-1 =~ /^google\|/) {
+		#  radius-manager: 密碼錯誤鎖定。只在內層第一個封包（EAP-Identity）或非 EAP 的單一封包（TTLS/PAP）檢查，
+		#  鎖定中直接拒絕，密碼不送去 Google。程式異常時不輸出＝放行。
+		if (!&EAP-Message || (&EAP-Message =~ /^0x02..[0-9a-f]{4}01/)) {
+			if ("%{auth_lockout:/usr/local/sbin/radius-auth-lockout ${logdir}/macauth check google %{hex:&User-Name} %{hex:&outer.request:Calling-Station-Id}}" == "locked") {
+				update request {
+					&Module-Failure-Message := "Account locked: too many failed attempts"
+				}
+				reject
+			}
+		}
 		if (&User-Password) {
 			update control {
 				&Auth-Type := ldap_google
@@ -227,6 +237,17 @@ authorize {
 	#  can't spoof us by using incompatible identities
 	#
 #	filter_inner_identity
+
+	#  radius-manager: 密碼錯誤鎖定。只在內層第一個封包（EAP-Identity）或非 EAP 的單一封包（TTLS/PAP）檢查，
+	#  鎖定中直接拒絕，密碼不送去 AD。程式異常時不輸出＝放行。
+	if (!&EAP-Message || (&EAP-Message =~ /^0x02..[0-9a-f]{4}01/)) {
+		if ("%{auth_lockout:/usr/local/sbin/radius-auth-lockout ${logdir}/macauth check ad %{hex:&User-Name} %{hex:&outer.request:Calling-Station-Id}}" == "locked") {
+			update request {
+				&Module-Failure-Message := "Account locked: too many failed attempts"
+			}
+			reject
+		}
+	}
 
 	#
 	#  The chap module will set 'Auth-Type := CHAP' if we are
@@ -705,6 +726,19 @@ post-auth {
 		if (&outer.request:User-Name) {
 			update outer.session-state {
 				&Tmp-String-3 := "%{%{Stripped-User-Name}:-%{User-Name}}"
+			}
+		}
+		#  radius-manager: 密碼錯誤鎖定的計數。程式只計算密碼錯誤與帳號不存在（看 Module-Failure-Message），其他拒絕原因不計；Proxy 不套用。
+		if (&outer.request:User-Name && &Module-Failure-Message && (&outer.session-state:Tmp-String-1 !~ /^proxy\|/)) {
+			if (&outer.session-state:Tmp-String-1 =~ /^google\|/) {
+				update control {
+					&Tmp-String-2 := "%{auth_lockout:/usr/local/sbin/radius-auth-lockout ${logdir}/macauth fail google %{hex:&User-Name} %{hex:&Module-Failure-Message} %{hex:&outer.request:Calling-Station-Id}}"
+				}
+			}
+			else {
+				update control {
+					&Tmp-String-2 := "%{auth_lockout:/usr/local/sbin/radius-auth-lockout ${logdir}/macauth fail ad %{hex:&User-Name} %{hex:&Module-Failure-Message} %{hex:&outer.request:Calling-Station-Id}}"
+				}
 			}
 		}
 		# log failed authentications in SQL, too.

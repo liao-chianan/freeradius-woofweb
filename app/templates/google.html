@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Google 帳號 - radius 登入管理{% endblock %}
 {% block content %}
+{% if locked %}<div class="notice warning" role="status">目前有 {{ locked|length }} 個帳號因密碼錯誤次數過多被暫時鎖定：{% for r in locked %}{{ r.account }}（到 {{ r.until }}）{{ "、" if not loop.last }}{% endfor %}。要提前解除請到 <a href="{{ base }}/settings#auth-lockout">系統設定</a>。</div>{% endif %}
 {% if ldap_cert is not none %}
 {% set c = ldap_cert.details if ldap_cert.ok else none %}
 <section class="card section ldap-cert{% if c and c.days_left < 60 %} expiring{% endif %}">

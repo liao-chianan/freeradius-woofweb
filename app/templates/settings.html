@@ -38,6 +38,52 @@
         <button type="submit" class="btn primary">儲存</button>
     </form>
 </section>
+<section class="card section span-2" id="auth-lockout">
+    <h2>密碼錯誤鎖定</h2>
+    <p class="muted">同一個 AD 或 Google 帳號在短時間內密碼錯誤太多次，就暫時拒絕這個帳號的 Wi-Fi 登入，鎖定期間<b>不再把密碼送去 AD 或 Google</b>：
+        AD 帳號不會因此被網域鎖定（電腦仍可登入），Google 的 LDAP 配額也不會被猜密碼的人用掉。只影響 Wi-Fi，時間到自動解除。
+        帳號不存在也算一次錯誤；連不上 AD 或 Google、帳號停用、裝置數或黑名單等其他原因不算。Proxy 代理的帳號不套用（由外部 RADIUS 自己處理）。立即生效，不需重啟 FreeRADIUS。</p>
+    <form method="POST" action="{{ base }}/auth-lockout/settings" class="stack">
+        <label class="check"><input type="checkbox" name="enabled" value="1" {{ 'checked' if lockout.enabled }}>
+            <span>啟用密碼錯誤鎖定{% if not lockout.enabled %}（目前未啟用）{% endif %}</span></label>
+        <div class="form-cols">
+            <label>計算期間（分鐘）
+                <input name="window_minutes" inputmode="numeric" value="{{ lockout.window_minutes }}" required>
+                <small class="muted">{{ lockout_ranges.window_minutes[0] }} 到 {{ lockout_ranges.window_minutes[1] }}，預設 10。</small></label>
+            <label>期間內錯誤幾次就鎖定
+                <input name="max_failures" inputmode="numeric" value="{{ lockout.max_failures }}" required>
+                <small class="muted">{{ lockout_ranges.max_failures[0] }} 到 {{ lockout_ranges.max_failures[1] }}，預設 10。太低容易被別人故意輸錯而鎖住。</small></label>
+            <label>鎖定時間（分鐘）
+                <input name="lock_minutes" inputmode="numeric" value="{{ lockout.lock_minutes }}" required>
+                <small class="muted">{{ lockout_ranges.lock_minutes[0] }} 到 {{ lockout_ranges.lock_minutes[1] }}，預設 15。</small></label>
+        </div>
+        <label class="check"><input type="checkbox" name="trust_known" value="1" {{ 'checked' if lockout.trust_known }}>
+            <span>過去 30 天曾用這個帳號登入成功的裝置（MAC）不受鎖定，它的錯誤也不計算（建議開啟）。
+                改了密碼、手機還存著舊密碼一直自動重試時，才不會把同一個人的其他裝置也鎖住。
+                MAC 可以偽造，關閉後所有裝置都受鎖定，安全性較高，但舊密碼重試的手機會讓這個帳號一直處在鎖定中。</span></label>
+        <button type="submit" class="btn primary">儲存密碼錯誤鎖定</button>
+    </form>
+    <h3>目前鎖定中的帳號</h3>
+    {% if locked %}
+    <div class="table-wrap"><table class="compact">
+        <thead><tr><th>帳號</th><th>鎖定到</th><th>錯誤／被擋</th><th></th></tr></thead>
+        <tbody>
+        {% for r in locked %}
+        <tr><td>{{ r.account }}{% if r.google %} <small class="muted">Google</small>{% endif %}</td>
+            <td class="nowrap" title="開始 {{ r.since }}">{{ r.until }}</td>
+            <td class="nowrap" title="{% if r.last_blocked %}最後被擋 {{ r.last_blocked }}，{% endif %}最後的裝置 {{ r.mac or '未知' }}">{{ r.failures }} 次／{{ r.blocked }} 次</td>
+            <td><form method="POST" action="{{ base }}/auth-lockout/unlock"><input type="hidden" name="key" value="{{ r.key }}"><button type="submit" class="btn">解除</button></form></td></tr>
+        {% endfor %}
+        </tbody>
+    </table></div>
+    {% if locked|length > 1 %}
+    <form method="POST" action="{{ base }}/auth-lockout/unlock"><input type="hidden" name="scope" value="all"><button type="submit" class="btn">全部解除</button></form>
+    {% endif %}
+    <p class="muted">「錯誤」是觸發鎖定的密碼錯誤次數，「被擋」是鎖定後又嘗試登入的次數，游標移到數字上可看到最後的裝置 MAC。解除後從 0 重新計算錯誤次數。每次被拒絕的紀錄在<a href="{{ base }}/failures">驗證失敗歷史</a>，原因是「密碼錯誤次數過多，暫時鎖定」。</p>
+    {% else %}
+    <p class="muted">目前沒有被鎖定的帳號。</p>
+    {% endif %}
+</section>
 <section class="card section">
     <h2>手動重置裝置數</h2>
     <p class="muted">讓所有 AD 與 Google 帳號立刻從 0 重新計算，只執行一次，不改變重置週期。已連線的裝置不會斷線，下次認證時才重新計入。要重置單一帳號，請到 <a href="{{ base }}/ad">AD 帳號</a>或 <a href="{{ base }}/google">Google 帳號</a>頁。</p>

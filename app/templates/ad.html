@@ -4,6 +4,7 @@
 {% if not status_updated %}<div class="notice error" role="alert">目前取不到 AD 帳號資料，請確認 radius-manager-ad-status.timer。</div>
 {% elif status_stale %}<div class="notice warning" role="status">AD 帳號資料已超過 30 分鐘沒有更新（最後更新 {{ status_updated }}），可能不是最新。</div>{% endif %}
 {% if denied_accounts %}<div class="notice warning" role="status">目前週期有 {{ denied_accounts }} 個帳號因超過裝置數上限被拒絕，被拒絕的 MAC 標示在下方的裝置 MAC 欄。</div>{% endif %}
+{% if locked %}<div class="notice warning" role="status">目前有 {{ locked|length }} 個帳號因密碼錯誤次數過多被暫時鎖定：{% for r in locked %}{{ r.account }}（到 {{ r.until }}）{{ "、" if not loop.last }}{% endfor %}。要提前解除請到 <a href="{{ base }}/settings#auth-lockout">系統設定</a>。</div>{% endif %}
 {% include "_group_policy.html" %}
 {% include "_blacklist.html" %}
 {% include "_group_vlan.html" %}

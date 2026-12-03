@@ -8,7 +8,7 @@ set -u
 systemctl disable --now radius-manager radius-manager-helper.path radius-manager-macs-restart.path \
   radius-manager-ad-status.timer radius-manager-ad-status.path radius-manager-google-dir.timer radius-manager-google-dir.path 2>/dev/null
 systemctl stop radius-manager-update radius-manager-bench freeradius winbind 2>/dev/null
-rm -f /etc/systemd/system/radius-manager* /usr/local/sbin/radius-manager /usr/local/sbin/radius-ssid-policy /usr/local/sbin/radius-device-limit /usr/local/sbin/radius-group-policy /usr/local/sbin/radius-proxy-filter /usr/local/sbin/radius-proxy-pap
+rm -f /etc/systemd/system/radius-manager* /usr/local/sbin/radius-manager /usr/local/sbin/radius-ssid-policy /usr/local/sbin/radius-device-limit /usr/local/sbin/radius-auth-lockout /usr/local/sbin/radius-group-policy /usr/local/sbin/radius-proxy-filter /usr/local/sbin/radius-proxy-pap
 systemctl daemon-reload
 export DEBIAN_FRONTEND=noninteractive
 apt-get purge -y -qq 'freeradius*' winbind samba-common-bin samba-common libnss-winbind >/dev/null

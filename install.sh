@@ -233,11 +233,11 @@ restore_previous() {
   fi
 }
 
-for name in radius-ssid-policy radius-device-limit radius-group-policy radius-proxy-filter radius-proxy-pap; do
+for name in radius-ssid-policy radius-device-limit radius-auth-lockout radius-group-policy radius-proxy-filter radius-proxy-pap; do
   ln -sfn "$BASE/current/bin/$name" "/usr/local/sbin/$name"
 done
 ln -sfn "$BASE/current/bin/radius-manager" /usr/local/sbin/radius-manager
-info "commands linked in /usr/local/sbin: radius-manager, radius-ssid-policy, radius-device-limit, radius-group-policy, radius-proxy-filter, radius-proxy-pap"
+info "commands linked in /usr/local/sbin: radius-manager, radius-ssid-policy, radius-device-limit, radius-auth-lockout, radius-group-policy, radius-proxy-filter, radius-proxy-pap"
 
 step "Applying the FreeRADIUS configuration (and checking it with freeradius -C)"
 if ! "$BASE/current/bin/radius-manager-helper" render 2>&1 | sed 's/^/    /'; then

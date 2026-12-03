@@ -1,0 +1,8 @@
+# radius-manager: 密碼錯誤鎖定，由 inner-tunnel 以 %{auth_lockout:...} 呼叫（authorize 檢查、Post-Auth-Type REJECT 記錄）。
+# 不可改成直接呼叫模組：rlm_exec 在程式異常結束時會把回覆改成 Access-Reject，程式壞掉就會全校登入失敗。
+# %{...} 形式異常時只是取不到值，條件不成立就放行。
+exec auth_lockout {
+	wait = yes
+	shell_escape = yes
+	timeout = 3
+}

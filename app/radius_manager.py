@@ -66,11 +66,17 @@ FAIL_REASONS = (('Proxy server rejected: E=691', '外部 RADIUS 拒絕：帳號�
                 # 超過 Google Secure LDAP 配額（resultCode 11）：必須在 'ldap_google: Bind' 之前，否則會被當成密碼錯誤
                 ('Administrative limit exceeded', 'Google LDAP 超過請求連線上限（短時間登入太多），稍後重試通常就會成功'),
                 ('ldap_google: Cannot connect to Google LDAP', '無法連線 Google LDAP（網路、憑證或配額）'), ('ldap_google: Bind', 'Google 帳號或密碼錯誤'), ('ldap_google: ', 'Google LDAP 查詢失敗'),
+                ('Account locked: too many failed attempts', '密碼錯誤次數過多，暫時鎖定'),
                 ('Daily device limit', '超過裝置數上限'), ('Account blacklisted', '帳號在黑名單中'), ('Wi-Fi group not allowed', '所屬群組或機構未開放 Wi-Fi'), ('SSID rule rejected', 'SSID 規則拒絕'),
                 ('unknown CA', '裝置不信任伺服器憑證'), ('previously rejected', '先前已被拒絕'),
                 ('No Auth-Type found', '此 SSID 不接受這種驗證方式'))
 DEVICE_LIMIT_FILE = os.path.join(AUTH_LOG_DIR, 'device-limit.json')
 DEVICE_LIMIT_DB = os.path.join(AUTH_LOG_DIR, 'device-limit.db')
+# 密碼錯誤鎖定：設定由網頁寫、radius-auth-lockout（freerad）讀；資料庫由 freerad 寫，網頁只讀
+AUTH_LOCKOUT_FILE = os.path.join(AUTH_LOG_DIR, 'auth-lockout.json')
+AUTH_LOCKOUT_DB = os.path.join(AUTH_LOG_DIR, 'auth-lockout.db')
+AUTH_LOCKOUT_DEFAULTS = {'enabled': False, 'max_failures': 10, 'window_minutes': 10, 'lock_minutes': 15, 'trust_known': True}
+AUTH_LOCKOUT_RANGES = {'max_failures': (3, 100, '錯誤次數'), 'window_minutes': (1, 1440, '計算期間'), 'lock_minutes': (1, 1440, '鎖定時間')}
 SSID_RULES_FILE = os.path.join(AUTH_LOG_DIR, 'ssid-rules.json')
 GROUP_POLICY_FILE = os.path.join(AUTH_LOG_DIR, 'group-policy.json')
 BLACKLIST_FILE = os.path.join(AUTH_LOG_DIR, 'blacklist.json')
@@ -422,6 +428,43 @@ def save_radius_json(path, config):
 
 def save_device_limit(config):
     save_radius_json(DEVICE_LIMIT_FILE, config)
+
+
+def load_auth_lockout():
+    """與 radius-auth-lockout 相同：沒有設定檔＝未啟用。"""
+    try:
+        with open(AUTH_LOCKOUT_FILE, encoding='utf-8') as f:
+            raw = json.load(f)
+        config = {k: type(v)(raw.get(k, v)) for k, v in AUTH_LOCKOUT_DEFAULTS.items()}
+        config['unlock_all'] = int(raw.get('unlock_all', 0))
+        config['unlocks'] = {str(k): int(v) for k, v in dict(raw.get('unlocks', {})).items()}
+        return config
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {**AUTH_LOCKOUT_DEFAULTS, 'unlock_all': 0, 'unlocks': {}}
+
+
+def auth_lockout_active(config=None):
+    """目前鎖定中的帳號（扣掉管理者已解除的）。資料庫由 FreeRADIUS 寫入，這裡只讀。"""
+    config = config or load_auth_lockout()
+    now = int(time.time())
+    rows = []
+    try:
+        conn = sqlite3.connect(f'file:{AUTH_LOCKOUT_DB}?mode=ro', uri=True, timeout=3)
+        try:
+            for key, display, since, until, failures, blocked, last_blocked, last_mac in conn.execute(
+                    'SELECT key, display, since, until, failures, blocked, last_blocked, last_mac FROM locks WHERE until > ? ORDER BY since DESC', (now,)):
+                if since <= max(config['unlock_all'], config['unlocks'].get(key, 0)):
+                    continue
+                rows.append({'key': key, 'account': display, 'google': key.startswith(GOOGLE_LIMIT_PREFIX), 'failures': failures, 'blocked': blocked,
+                             'since': datetime.fromtimestamp(since).strftime('%m-%d %H:%M:%S'),
+                             'until': datetime.fromtimestamp(until).strftime('%m-%d %H:%M:%S'),
+                             'last_blocked': datetime.fromtimestamp(last_blocked).strftime('%H:%M:%S') if last_blocked else '', 'mac': last_mac})
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        # 還沒有任何人輸錯密碼前資料庫不存在
+        logging.info(f'auth lockout query skipped: {e}')
+    return rows
 
 
 def load_ssid_rules():
@@ -1472,7 +1515,8 @@ def ad_users():
                    blacklisted=key in blocked, key=key)
     updated = datetime.fromtimestamp(status_time).strftime('%Y-%m-%d %H:%M:%S') if status_time else ''
     # 其他狀態的帳號也輸出（隱藏），搜尋 MAC 時才能提示它不在目前的篩選內
-    return render_template('ad.html', group_policy=group_policy_view('ad'), group_vlan=group_vlan_view('ad'), blacklist=blacklist, users=rows, shown_count=shown_count, q=request.args.get('q', '')[:64], defaults=default_attrs(),
+    locked = [row for row in auth_lockout_active() if not row['google']]
+    return render_template('ad.html', locked=locked, group_policy=group_policy_view('ad'), group_vlan=group_vlan_view('ad'), blacklist=blacklist, users=rows, shown_count=shown_count, q=request.args.get('q', '')[:64], defaults=default_attrs(),
                            device_limit=limit['limit'], denied_accounts=len(today_denied),
                            window_hours=limit['window_hours'], window_start=window_start.strftime('%H:%M'),
                            window_end=window_end.strftime('%m-%d %H:%M'),
@@ -1917,7 +1961,66 @@ def settings_limit_args(limit, **overrides):
     return {'device_limit': limit['limit'], 'exempt': '\n'.join(limit['exempt']), 'max_device_limit': MAX_DEVICE_LIMIT,
             'window_hours': limit['window_hours'], 'window_choices': DEVICE_WINDOW_CHOICES,
             'next_reset': device_window(limit['window_hours'])[1].strftime('%m-%d %H:%M'),
-            'fail_days': load_settings()['fail_retention_days'], 'max_fail_days': MAX_FAIL_RETENTION_DAYS, **overrides}
+            'fail_days': load_settings()['fail_retention_days'], 'max_fail_days': MAX_FAIL_RETENTION_DAYS,
+            'lockout': load_auth_lockout(), 'lockout_ranges': AUTH_LOCKOUT_RANGES, 'locked': auth_lockout_active(), **overrides}
+
+
+@app.route('/auth-lockout/settings', methods=['POST'])
+@require_login
+def auth_lockout_save():
+    values = {}
+    for name, (low, high, label) in AUTH_LOCKOUT_RANGES.items():
+        text = request.form.get(name, '').strip()
+        if not re.fullmatch(r'[0-9]{1,4}', text) or not low <= int(text) <= high:
+            flash(f'{label}必須是 {low} 到 {high} 的數字，密碼錯誤鎖定未變更', 'error')
+            return redirect('/settings')
+        values[name] = int(text)
+    values['enabled'] = request.form.get('enabled') == '1'
+    values['trust_known'] = request.form.get('trust_known') == '1'
+    with _device_limit_lock:
+        config = load_auth_lockout()
+        before = {k: config[k] for k in AUTH_LOCKOUT_DEFAULTS}
+        if values == before:
+            flash('密碼錯誤鎖定沒有變更', 'success')
+            return redirect('/settings')
+        try:
+            save_radius_json(AUTH_LOCKOUT_FILE, {**config, **values})
+        except OSError as e:
+            logging.error(f'save auth lockout failed: {e}')
+            flash('無法儲存，密碼錯誤鎖定未變更', 'error')
+            return redirect('/settings')
+    log_change({'op': 'AUTH_LOCKOUT', 'before': before, 'after': values})
+    logging.info(f"AUTH_LOCKOUT - {before} -> {values} | User: {session.get('user')}")
+    flash('密碼錯誤鎖定已更新，立即生效', 'success')
+    return redirect('/settings')
+
+
+@app.route('/auth-lockout/unlock', methods=['POST'])
+@require_login
+def auth_lockout_unlock():
+    """只寫入解除的時間點，由檢查程式忽略這之前的錯誤與鎖定；資料庫由 FreeRADIUS 擁有，這裡不寫入。"""
+    unlock_all = request.form.get('scope') == 'all'
+    key = request.form.get('key', '')
+    if not unlock_all and key not in {row['key'] for row in auth_lockout_active()}:
+        flash('這個帳號目前沒有被鎖定，可能已經解除', 'error')
+        return redirect('/settings')
+    # 加 1 秒：這一秒內的錯誤也算在解除之前
+    now = int(time.time()) + 1
+    with _device_limit_lock:
+        config = load_auth_lockout()
+        # 鎖定與計算期間最長一天，超過兩天的解除時間不會再用到
+        unlocks = {k: v for k, v in config['unlocks'].items() if v >= now - 2 * 86400}
+        new = {**config, 'unlock_all': now, 'unlocks': {}} if unlock_all else {**config, 'unlocks': {**unlocks, key: now}}
+        try:
+            save_radius_json(AUTH_LOCKOUT_FILE, new)
+        except OSError as e:
+            logging.error(f'save auth lockout failed: {e}')
+            flash('無法解除鎖定', 'error')
+            return redirect('/settings')
+    log_change({'op': 'AUTH_UNLOCK', 'account': '*' if unlock_all else key})
+    logging.info(f"AUTH_UNLOCK - {'*' if unlock_all else key} | User: {session.get('user')}")
+    flash('已解除全部帳號的鎖定' if unlock_all else f"已解除 {key.removeprefix(GOOGLE_LIMIT_PREFIX)} 的鎖定", 'success')
+    return redirect('/settings')
 
 
 @app.route('/device-limit/reset', methods=['POST'])
@@ -2248,7 +2351,8 @@ def google_accounts():
         row.update(key=key, name=names.get(row['account'].lower(), ''), blacklisted=row['account'].lower() in blacklist['names'], today=counts.get(key, 0), denied=denied.get(key, []), exempt=key in limit['exempt'],
                    last=datetime.fromtimestamp(row['last_ts']).strftime('%Y-%m-%d %H:%M:%S'))
     ldap_cert = helper_call('ldap_cert_info', timeout=15) if load_settings().get('google_enabled') else None
-    return render_template('google.html', ldap_cert=ldap_cert, group_policy=group_policy_view('google'), group_vlan=group_vlan_view('google'), blacklist=blacklist, accounts=rows, device_limit=limit['limit'])
+    locked = [row for row in auth_lockout_active() if row['google']]
+    return render_template('google.html', locked=locked, ldap_cert=ldap_cert, group_policy=group_policy_view('google'), group_vlan=group_vlan_view('google'), blacklist=blacklist, accounts=rows, device_limit=limit['limit'])
 
 
 @app.route('/failures')

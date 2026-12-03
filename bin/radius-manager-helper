@@ -75,7 +75,7 @@ INSTALL_PARTS = ('app', 'bin', 'freeradius', 'systemd', 'migrations', 'VERSION',
 VERSION_RE = re.compile(r'[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}')
 BACKUP_ID_RE = re.compile(r'[0-9]{8}-[0-9]{6}-[0-9A-Za-z._-]{1,32}')
 RESULT_MAX_AGE = 3600
-ENABLED_MODS = ('adauth_log', 'device_limit', 'failauth_log', 'googleauth_log', 'group_policy', 'ldap_google', 'macauth_log', 'proxy_filter',
+ENABLED_MODS = ('adauth_log', 'auth_lockout', 'device_limit', 'failauth_log', 'googleauth_log', 'group_policy', 'ldap_google', 'macauth_log', 'proxy_filter',
                 'proxy_pap', 'proxyauth_log', 'ssid_policy')
 TEMPLATE_MODS = ENABLED_MODS + ('eap', 'files', 'mschap')
 
@@ -1115,7 +1115,7 @@ def action_update_verify(params):
             rows.append({'path': path, 'state': state})
     # The commands FreeRADIUS runs must point into this release.
     links = []
-    for name in ('radius-manager', 'radius-ssid-policy', 'radius-device-limit', 'radius-group-policy', 'radius-proxy-filter', 'radius-proxy-pap'):
+    for name in ('radius-manager', 'radius-ssid-policy', 'radius-device-limit', 'radius-auth-lockout', 'radius-group-policy', 'radius-proxy-filter', 'radius-proxy-pap'):
         target = os.path.realpath(f'/usr/local/sbin/{name}')
         if target != os.path.join(local_root, 'bin', name):
             links.append({'path': f'/usr/local/sbin/{name}', 'state': f'指向 {target}'})
@@ -1213,7 +1213,7 @@ CONFIG_FILES = (
     (KRB5_CONF, 'etc/krb5.conf'),
 )
 MACAUTH_DIR = '/var/log/freeradius/macauth'
-MACAUTH_SETTINGS = ('ssid-rules.json', 'device-limit.json', 'group-policy.json', 'blacklist.json', 'group-vlan.json', 'proxy-filter.json')
+MACAUTH_SETTINGS = ('ssid-rules.json', 'device-limit.json', 'auth-lockout.json', 'group-policy.json', 'blacklist.json', 'group-vlan.json', 'proxy-filter.json')
 
 
 def build_config_archive(dest):

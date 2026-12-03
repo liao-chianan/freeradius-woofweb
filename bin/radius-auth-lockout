@@ -1,0 +1,165 @@
+#!/usr/bin/python3 -I
+"""密碼錯誤鎖定。由 FreeRADIUS 的 inner-tunnel 以 %{auth_lockout:...} 呼叫，帳號與 MAC 都以 hex 傳入（裝置送來的值，不可信）：
+  radius-auth-lockout <macauth 目錄> check <ad|google> <帳號 hex> [<MAC hex>]
+      內層第一個封包（還沒把密碼送去 AD 或 Google 之前）。帳號鎖定中時輸出 locked，其餘不輸出。
+  radius-auth-lockout <macauth 目錄> fail <ad|google> <帳號 hex> <失敗訊息 hex> [<MAC hex>]
+      內層被拒絕時。只計算密碼錯誤與帳號不存在，裝置數、黑名單、群組等其他原因不計。
+同一帳號在 window_minutes 分鐘內錯誤 max_failures 次，就在 lock_minutes 分鐘內拒絕這個帳號的 Wi-Fi 登入，
+而且不再把密碼送去 AD 或 Google（AD 帳號不會因此被網域鎖定，Google 配額也不會被用掉）。
+trust_known：過去 30 天曾用這個帳號登入成功的 MAC（裝置上限的資料庫）不受鎖定、也不計錯誤，
+改過密碼但手機還存著舊密碼一直重試時，才不會連帶鎖住同一個人的其他裝置。
+任何錯誤都不輸出（放行）：這支程式壞掉不可讓全校無法登入 Wi-Fi。"""
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+
+DEFAULTS = {'enabled': False, 'max_failures': 10, 'window_minutes': 10, 'lock_minutes': 15, 'trust_known': True}
+KEEP_SECONDS = 2 * 86400
+KEEP_LOCK_DAYS = 30
+MAC_RE = re.compile(r'([0-9A-F]{2}-){5}[0-9A-F]{2}')
+# 只有這些失敗算「猜錯密碼」。連不上 AD／Google、超過 Google 配額、帳號停用等不算，否則網路一斷全部帳號都會被鎖。
+COUNTED = (re.compile(r'^mschap: .*(0xc000006d|0xc000006a|0xc0000064|is incorrect)', re.I),
+           re.compile(r'^pap: .*does not match', re.I),
+           re.compile(r'^ldap_google: (Bind credentials incorrect|User object not found)'))
+GOOGLE_PREFIX = 'google:'
+
+
+def normalize_account(value):
+    """與 radius-device-limit 相同：去網域、小寫。"""
+    value = value.strip()
+    if '\\' in value:
+        value = value.rsplit('\\', 1)[1]
+    if '@' in value:
+        value = value.split('@', 1)[0]
+    return value.lower()
+
+
+def account_key(kind, account):
+    """回傳（鍵, 顯示名稱）。鍵與裝置上限相同，才能查到登入成功過的裝置；Google 顯示完整 email。"""
+    account = re.sub(r'[\x00-\x1f\x7f]', '', account).strip()
+    if kind == 'google':
+        return GOOGLE_PREFIX + normalize_account(account), account.lower()[:254]
+    return normalize_account(account), normalize_account(account)
+
+
+def decode(value):
+    return bytes.fromhex(value).decode('utf-8', 'replace') if value else ''
+
+
+def load_config(directory):
+    try:
+        with open(os.path.join(directory, 'auth-lockout.json'), encoding='utf-8') as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return dict(DEFAULTS, unlock_all=0, unlocks={})
+    config = {k: type(v)(raw.get(k, v)) for k, v in DEFAULTS.items()}
+    config['unlock_all'] = int(raw.get('unlock_all', 0))
+    config['unlocks'] = {str(k): int(v) for k, v in dict(raw.get('unlocks', {})).items()}
+    return config
+
+
+def open_db(directory):
+    os.umask(0o027)
+    conn = sqlite3.connect(os.path.join(directory, 'auth-lockout.db'), timeout=3, isolation_level=None)
+    conn.execute('CREATE TABLE IF NOT EXISTS failures (id INTEGER PRIMARY KEY, key TEXT NOT NULL, ts INTEGER NOT NULL, mac TEXT NOT NULL)')
+    conn.execute('CREATE INDEX IF NOT EXISTS failures_key_ts ON failures (key, ts)')
+    # since：開始鎖定的時間；until：解除時間；blocked：鎖定期間被擋下的次數
+    conn.execute('CREATE TABLE IF NOT EXISTS locks (key TEXT PRIMARY KEY, display TEXT NOT NULL, since INTEGER NOT NULL, until INTEGER NOT NULL, '
+                 'failures INTEGER NOT NULL, blocked INTEGER NOT NULL DEFAULT 0, last_blocked INTEGER, last_mac TEXT NOT NULL DEFAULT "")')
+    return conn
+
+
+def known_device(directory, key, mac):
+    if not MAC_RE.fullmatch(mac):
+        return False
+    try:
+        conn = sqlite3.connect(f"file:{os.path.join(directory, 'device-limit.db')}?mode=ro", uri=True, timeout=2)
+        try:
+            return conn.execute('SELECT 1 FROM devices WHERE account = ? AND mac = ? LIMIT 1', (key, mac)).fetchone() is not None
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
+
+
+def released(config, key):
+    """管理者手動解除的時間點，之前的錯誤與鎖定都不算。"""
+    return max(config['unlock_all'], config['unlocks'].get(key, 0))
+
+
+def check(directory, kind, account_hex, mac_hex=''):
+    config = load_config(directory)
+    key, _ = account_key(kind, decode(account_hex))
+    mac = decode(mac_hex).strip().upper().replace(':', '-')
+    if not config['enabled'] or not key or key == GOOGLE_PREFIX:
+        return False
+    if config['trust_known'] and known_device(directory, key, mac):
+        return False
+    now = int(time.time())
+    conn = open_db(directory)
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+        row = conn.execute('SELECT since, until FROM locks WHERE key = ?', (key,)).fetchone()
+        locked = bool(row and row[1] > now and row[0] > released(config, key))
+        if locked:
+            conn.execute('UPDATE locks SET blocked = blocked + 1, last_blocked = ?, last_mac = ? WHERE key = ?', (now, mac[:17], key))
+        conn.execute('COMMIT')
+        return locked
+    finally:
+        conn.close()
+
+
+def fail(directory, kind, account_hex, message_hex, mac_hex=''):
+    config = load_config(directory)
+    key, display = account_key(kind, decode(account_hex))
+    message = decode(message_hex)
+    mac = decode(mac_hex).strip().upper().replace(':', '-')
+    if not config['enabled'] or not key or key == GOOGLE_PREFIX or not any(p.search(message) for p in COUNTED):
+        return
+    if config['trust_known'] and known_device(directory, key, mac):
+        return
+    now = int(time.time())
+    conn = open_db(directory)
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+        conn.execute('INSERT INTO failures (key, ts, mac) VALUES (?, ?, ?)', (key, now, mac[:17]))
+        row = conn.execute('SELECT since, until FROM locks WHERE key = ?', (key,)).fetchone()
+        active = bool(row and row[1] > now and row[0] > released(config, key))
+        if not active:
+            # 上一次鎖定結束後重新計算，鎖定一解除不會因為舊的錯誤又立刻鎖住
+            ended = row[1] if row and row[0] > released(config, key) else 0
+            start = max(now - config['window_minutes'] * 60, released(config, key) + 1, ended)
+            count = conn.execute('SELECT COUNT(*) FROM failures WHERE key = ? AND ts >= ?', (key, start)).fetchone()[0]
+            if count >= config['max_failures']:
+                conn.execute('INSERT INTO locks (key, display, since, until, failures, blocked, last_blocked, last_mac) VALUES (?, ?, ?, ?, ?, 0, NULL, ?) '
+                             'ON CONFLICT (key) DO UPDATE SET display = excluded.display, since = excluded.since, until = excluded.until, '
+                             'failures = excluded.failures, blocked = 0, last_blocked = NULL, last_mac = excluded.last_mac',
+                             (key, display, now, now + config['lock_minutes'] * 60, count, mac[:17]))
+                print(f'radius-auth-lockout: locked {display} after {count} failures', file=sys.stderr)
+        conn.execute('DELETE FROM failures WHERE ts < ?', (now - KEEP_SECONDS,))
+        conn.execute('DELETE FROM locks WHERE until < ?', (now - KEEP_LOCK_DAYS * 86400,))
+        conn.execute('COMMIT')
+    finally:
+        conn.close()
+
+
+def main():
+    directory, action, kind = sys.argv[1], sys.argv[2], sys.argv[3]
+    if kind not in ('ad', 'google'):
+        return
+    if action == 'check':
+        if check(directory, kind, *sys.argv[4:6]):
+            print('locked')
+    elif action == 'fail':
+        fail(directory, kind, *sys.argv[4:7])
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as e:
+        print(f'radius-auth-lockout: {type(e).__name__}: {e}', file=sys.stderr)
+    sys.exit(0)
