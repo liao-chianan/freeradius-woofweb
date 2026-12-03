@@ -22,12 +22,14 @@
 
 
 ## 安裝方式
-在一台全新的 Debian 13 上，用一行指令裝好 FreeRADIUS 與網頁管理介面，管理學校或企業 Wi-Fi 的 802.1X 認證。
+
 在全新的 Debian 13，用有 sudo 權限的帳號執行（Debian 預設沒有 curl，所以用 wget）：
 
 ```bash
 wget -O install.sh https://raw.githubusercontent.com/liao-chianan/freeradius-woofweb/main/install.sh && sudo bash install.sh
 ```
+就可以用一行指令裝好 FreeRADIUS 與網頁管理介面，管理學校或企業 Wi-Fi 的 802.1X 認證。
+
 第一次安裝會詢問管理介面的連接埠（直接按 Enter 用預設的 3333或者自行輸入）。
 
 裝完會顯示一次性連結，用瀏覽器開啟後完成初始化。管理介面是 `https://<主機 IP>:<連接埠>/woofradius/`，其他路徑（包括 `/`）一律回 404，外部掃描看不到登入頁。一開始用自簽憑證，所以瀏覽器會出現警告。連接埠與路徑存在 `/etc/radius-manager/web.env`。
