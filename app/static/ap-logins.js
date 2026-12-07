@@ -9,7 +9,7 @@
         ok: [{ title: '登入時間', key: 'time', className: 'nowrap' },
              { title: '方式', key: 'method', className: 'nowrap' },
              { title: '裝置 MAC', key: 'mac', className: 'mono' },
-             { title: '帳號', key: 'account' },
+             { title: '帳號／裝置名稱', key: 'account' },
              { title: 'SSID', key: 'ssid' },
              { title: '要求認證的 IP', key: 'ip', className: 'mono' }],
         fail: [{ title: '時間', key: 'time', className: 'nowrap' },

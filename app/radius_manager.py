@@ -3087,6 +3087,11 @@ def ap_logins():
                                                   (day_ago,)).fetchone()
             rows = [{'time': ts, 'method': method, 'mac': m, 'account': account, 'ssid': split_called(called)[1], 'ip': ip}
                     for ts, method, m, account, called, ip in conn.execute(f'SELECT * FROM ({union}) ORDER BY ts DESC LIMIT ?', (AP_LOGIN_LIMIT,))]
+            # 名單 MAC 認證沒有帳號，改顯示名單上的裝置名稱（以目前名單為準）
+            names = {e['mac']: e['id'] for e in read_list()[0]}
+            for row in rows:
+                if row['method'] == '名單':
+                    row['account'] = names.get(row['mac'], '（已不在名單）')
             retention = load_settings()['login_retention']
             note = f'成功紀錄是每台裝置、每個帳號各保留最近 {retention} 筆，較舊的可能已被刪除，所以這裡不是完整的歷史。'
         else:
