@@ -3049,6 +3049,64 @@ def ap_list():
     return render_template('ap.html', aps=aps, defaults=default_attrs())
 
 
+AP_LOGIN_LIMIT = 200
+# 成功紀錄的來源：資料表、驗證方式、帳號欄位（名單 MAC 認證沒有帳號）
+AP_LOGIN_SOURCES = (('logins', '名單', "''"), ('ad_logins', 'AD', 'account'), ('google_logins', 'Google', 'account'), ('proxy_logins', 'Proxy', 'account'))
+
+
+def ap_login_keys(conn, tables, name):
+    """與登入紀錄顯示的「連線 AP」用同一個比對（ap_name_for），找出屬於這台 AP 的 (called, ip, nas_ip) 組合，放進暫存表供查詢。"""
+    index = ap_index()
+    keys = set()
+    for table in tables:
+        keys.update(conn.execute(f'SELECT DISTINCT called, ip, nas_ip FROM {table}'))
+    conn.execute('CREATE TEMP TABLE IF NOT EXISTS ap_keys (called TEXT, ip TEXT, nas_ip TEXT)')
+    conn.execute('DELETE FROM temp.ap_keys')
+    conn.executemany('INSERT INTO temp.ap_keys VALUES (?, ?, ?)', [k for k in keys if ap_name_for(*k, index) == name])
+    return '(called, ip, nas_ip) IN (SELECT called, ip, nas_ip FROM temp.ap_keys)'
+
+
+@app.route('/ap/logins')
+@require_login
+def ap_logins():
+    """AP 管理頁的「登入成功」「登入失敗」對話框。"""
+    mac = normalize_mac(request.args.get('mac', ''))
+    kind = request.args.get('kind', '')
+    ap = next((a for a in load_aps() if a['mac'] == mac), None)
+    if kind not in ('ok', 'fail') or ap is None:
+        return jsonify(ok=False, errors=['找不到這台 AP，請重新整理頁面']), 404
+    ingest_logins()
+    day_ago = int(time.time()) - 86400
+    conn = open_db()
+    try:
+        if kind == 'ok':
+            match = ap_login_keys(conn, [s[0] for s in AP_LOGIN_SOURCES], ap['name'])
+            union = ' UNION ALL '.join(f"SELECT ts, '{label}' AS method, mac, {account} AS account, called, ip FROM {table} WHERE {match}"
+                                       for table, label, account in AP_LOGIN_SOURCES)
+            total, recent, devices = conn.execute(f'SELECT COUNT(*), COUNT(CASE WHEN ts >= ? THEN 1 END), COUNT(DISTINCT NULLIF(mac, \'\')) FROM ({union})',
+                                                  (day_ago,)).fetchone()
+            rows = [{'time': ts, 'method': method, 'mac': m, 'account': account, 'ssid': split_called(called)[1], 'ip': ip}
+                    for ts, method, m, account, called, ip in conn.execute(f'SELECT * FROM ({union}) ORDER BY ts DESC LIMIT ?', (AP_LOGIN_LIMIT,))]
+            retention = load_settings()['login_retention']
+            note = f'成功紀錄是每台裝置、每個帳號各保留最近 {retention} 筆，較舊的可能已被刪除，所以這裡不是完整的歷史。'
+        else:
+            match = ap_login_keys(conn, ['auth_failures'], ap['name'])
+            total, recent, devices = conn.execute(f"SELECT COUNT(*), COUNT(CASE WHEN ts >= ? THEN 1 END), COUNT(DISTINCT NULLIF(mac, '')) FROM auth_failures WHERE {match}",
+                                                  (day_ago,)).fetchone()
+            rows = [{'time': ts, 'method': {'google': 'Google', 'proxy': 'Proxy'}.get(k, ''), 'mac': m, 'account': account, 'ssid': ssid, 'ip': ip,
+                     'reason': fail_reason_label(k, reason), 'detail': reason}
+                    for ts, m, account, ssid, ip, k, reason in conn.execute(
+                        f'SELECT ts, mac, account, ssid, ip, kind, reason FROM auth_failures WHERE {match} ORDER BY ts DESC, id DESC LIMIT ?', (AP_LOGIN_LIMIT,))]
+            note = f'失敗紀錄保留 {load_settings()["fail_retention_days"]} 天，可到系統設定變更。'
+    finally:
+        conn.close()
+    for row in rows:
+        row['time'] = datetime.fromtimestamp(row['time']).strftime('%Y-%m-%d %H:%M:%S')
+    return jsonify(ok=True, name=ap['name'], ip=ap['ip'], mac=ap['mac'], kind=kind, total=total, recent=recent, devices=devices,
+                   limit=AP_LOGIN_LIMIT, rows=rows, note=note,
+                   failures_url=request.script_root + '/failures?' + urlencode({'ap': ap['name']}))
+
+
 @app.route('/ap/export')
 @require_login
 def ap_export():

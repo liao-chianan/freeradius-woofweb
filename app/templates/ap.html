@@ -10,7 +10,7 @@
         <button type="button" class="btn primary" data-open-dialog="ap-add-dialog">新增 AP</button>
     </div>
 </div>
-<p class="muted">用來在登入紀錄顯示連線的 AP：先比 Called-Station-Id 的 MAC，比不到再比要求認證的 IP。變更這份清單不會重啟 FreeRADIUS，也不影響認證。</p>
+<p class="muted">用來在登入紀錄顯示連線的 AP：先比 Called-Station-Id 的 MAC，比不到再比要求認證的 IP。變更這份清單不會重啟 FreeRADIUS，也不影響認證。「登入成功」「登入失敗」用同樣的方式列出經過這台 AP 的紀錄。</p>
 <div class="table-wrap card">
     <table id="entries">
         <thead>
@@ -30,7 +30,9 @@
                 <td class="mono">{{ a.mac }}</td>
                 <td class="nowrap">{{ a.modified }}</td>
                 <td class="actions-col">
-                    <form method="post" action="{{ base }}/ap/preview"><input type="hidden" name="op" value="delete"><input type="hidden" name="key" value="{{ a.mac }}">
+                    <button type="button" class="btn small js-ap-logins" data-kind="ok" data-mac="{{ a.mac }}">登入成功</button>
+                    <button type="button" class="btn small js-ap-logins" data-kind="fail" data-mac="{{ a.mac }}">登入失敗</button>
+                    <form method="post" action="{{ base }}/ap/preview" class="inline-form"><input type="hidden" name="op" value="delete"><input type="hidden" name="key" value="{{ a.mac }}">
                         <button type="submit" class="btn small danger-outline">刪除</button></form>
                 </td>
             </tr>
@@ -70,6 +72,25 @@
         </div>
     </form>
 </dialog>
+<dialog id="ap-logins-dialog" class="wide" aria-labelledby="ap-logins-title">
+    <h2 id="ap-logins-title">登入紀錄</h2>
+    <p class="muted" id="ap-logins-device"></p>
+    <div class="notice error" id="ap-logins-error" role="alert" hidden></div>
+    <p class="muted" id="ap-logins-summary"></p>
+    <p class="empty" id="ap-logins-empty" hidden></p>
+    <div class="table-wrap logins-wrap" id="ap-logins-wrap" hidden>
+        <table class="compact">
+            <thead id="ap-logins-head"></thead>
+            <tbody id="ap-logins-rows"></tbody>
+        </table>
+    </div>
+    <p class="muted" id="ap-logins-note"></p>
+    <div class="dialog-actions">
+        <a class="btn" id="ap-logins-failures" href="#" hidden>到驗證失敗歷史看統計</a>
+        <button type="button" class="btn js-close">關閉</button>
+    </div>
+</dialog>
 {% include "dialogs.html" %}
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='app.js') }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='app.js') }}"></script>
+<script src="{{ url_for('static', filename='ap-logins.js') }}"></script>{% endblock %}
