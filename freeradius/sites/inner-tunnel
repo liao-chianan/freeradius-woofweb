@@ -208,7 +208,7 @@ authorize {
 		}
 		if (&User-Password) {
 			update control {
-				&Auth-Type := ldap_google
+				&Auth-Type := PAP
 			}
 			return
 		}
@@ -414,22 +414,6 @@ authenticate {
 	#  PAP authentication, when a back-end database listed
 	#  in the 'authorize' section supplies a password.  The
 	#  password can be clear-text, or encrypted.
-	#  radius-manager: 連線 Google LDAP 失敗（例如超過配額時存取憑證的 bind 被拒）rlm_ldap 不會留下 Module-Failure-Message，
-	#  補上訊息，失敗紀錄才不會被當成帳號不存在。結果與原本相同（fail 一樣是拒絕）。
-	Auth-Type ldap_google {
-		ldap_google {
-			fail = 1
-		}
-		if (fail) {
-			if (!&Module-Failure-Message) {
-				update request {
-					&Module-Failure-Message := "ldap_google: Cannot connect to Google LDAP"
-				}
-			}
-			reject
-		}
-	}
-
 	Auth-Type PAP {
 		#  radius-manager: Proxy 代理的 PAP 與 GTC（gtc 模組的 auth_type 是 PAP）以 PAP 轉送給外部 RADIUS
 		if (&outer.session-state:Tmp-String-1 =~ /^proxy\|/) {
@@ -455,9 +439,39 @@ authenticate {
 				reject
 			}
 		}
+		#  radius-manager: Google 帳號，TTLS/PAP 與 GTC 都走這裡。
 		elsif (&outer.session-state:Tmp-String-1 =~ /^google\|/) {
+			#  登入快取（網頁的系統設定，預設關閉）：SSID 規則的結果帶有「秒數:清除代號」才使用。
+			#  同一組帳號密碼在時間內驗證成功過就不再問 Google；對不到、快取出錯時照常問 Google。
+			#  之後的 post-auth（黑名單、機構限制、裝置數、登入紀錄）照常執行。
+			if (&outer.session-state:Tmp-String-1 =~ /^google\|[0-9]*\|([0-9]+):([0-9]+)$/) {
+				update control {
+					&Tmp-Integer-0 := "%{1}"
+					&Tmp-String-4 := "%{sha256:%{2}|%{hex:&User-Name}|%{hex:&User-Password}}"
+					&Cache-Read-Only := yes
+				}
+				google_cache {
+					ok = 1
+					updated = 1
+					notfound = 1
+					noop = 1
+					fail = 1
+					invalid = 1
+				}
+				#  文件寫找到時回 updated，3.2.7 實際回 ok；沒找到都是 notfound
+				if ((ok || updated) && &control:LDAP-UserDn) {
+					update control {
+						&Tmp-String-3 := "cache"
+					}
+					ok
+					return
+				}
+			}
+			#  連線 Google LDAP 失敗（例如超過配額時存取憑證的 bind 被拒）rlm_ldap 不會留下 Module-Failure-Message，
+			#  補上訊息，失敗紀錄才不會被當成帳號不存在。結果與原本相同（fail 一樣是拒絕）。
 			ldap_google {
 				fail = 1
+				ok = 1
 			}
 			if (fail) {
 				if (!&Module-Failure-Message) {
@@ -467,6 +481,21 @@ authenticate {
 				}
 				reject
 			}
+			#  Google 驗證成功（失敗在上面就結束了）：有開啟快取且查到 DN 才存
+			if (ok && &control:Tmp-Integer-0 && &control:LDAP-UserDn) {
+				update control {
+					&Cache-TTL := "%{control:Tmp-Integer-0}"
+				}
+				google_cache {
+					ok = 1
+					updated = 1
+					notfound = 1
+					noop = 1
+					fail = 1
+					invalid = 1
+				}
+			}
+			ok
 		}
 		else {
 			pap
@@ -590,6 +619,7 @@ post-auth {
 		}
 		update outer.session-state {
 			&Tmp-String-4 := "%{User-Name}"
+			&Tmp-String-8 := "%{%{control:Tmp-String-3}:-google}"
 		}
 		return
 	}

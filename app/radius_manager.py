@@ -65,6 +65,7 @@ FAIL_REASONS = (('Proxy server rejected: E=691', '外部 RADIUS 拒絕：帳號�
                 ('ldap_google: Empty password', '密碼空白'),
                 # 超過 Google Secure LDAP 配額（resultCode 11）：必須在 'ldap_google: Bind' 之前，否則會被當成密碼錯誤
                 ('Administrative limit exceeded', 'Google LDAP 超過請求連線上限（短時間登入太多），稍後重試通常就會成功'),
+                ("Can't contact LDAP server", '無法連線 Google LDAP（網路、憑證或配額）'),
                 ('ldap_google: Cannot connect to Google LDAP', '無法連線 Google LDAP（網路、憑證或配額）'), ('ldap_google: Bind', 'Google 帳號或密碼錯誤'), ('ldap_google: ', 'Google LDAP 查詢失敗'),
                 ('Account locked: too many failed attempts', '密碼錯誤次數過多，暫時鎖定'),
                 ('Daily device limit', '超過裝置數上限'), ('Account blacklisted', '帳號在黑名單中'), ('Wi-Fi group not allowed', '所屬群組或機構未開放 Wi-Fi'), ('SSID rule rejected', 'SSID 規則拒絕'),
@@ -77,6 +78,10 @@ AUTH_LOCKOUT_FILE = os.path.join(AUTH_LOG_DIR, 'auth-lockout.json')
 AUTH_LOCKOUT_DB = os.path.join(AUTH_LOG_DIR, 'auth-lockout.db')
 AUTH_LOCKOUT_DEFAULTS = {'enabled': False, 'max_failures': 10, 'window_minutes': 10, 'lock_minutes': 15, 'trust_known': True}
 AUTH_LOCKOUT_RANGES = {'max_failures': (3, 100, '錯誤次數'), 'window_minutes': (1, 1440, '計算期間'), 'lock_minutes': (1, 1440, '鎖定時間')}
+# Google 登入快取：設定由網頁寫、radius-ssid-policy（freerad）讀。快取本身只在 FreeRADIUS 的記憶體，epoch 換掉就等於全部清除
+GOOGLE_CACHE_FILE = os.path.join(AUTH_LOG_DIR, 'google-cache.json')
+GOOGLE_CACHE_DEFAULTS = {'enabled': False, 'minutes': 60, 'epoch': 0}
+MAX_GOOGLE_CACHE_MINUTES = 1440
 SSID_RULES_FILE = os.path.join(AUTH_LOG_DIR, 'ssid-rules.json')
 GROUP_POLICY_FILE = os.path.join(AUTH_LOG_DIR, 'group-policy.json')
 BLACKLIST_FILE = os.path.join(AUTH_LOG_DIR, 'blacklist.json')
@@ -443,6 +448,19 @@ def load_auth_lockout():
         return {**AUTH_LOCKOUT_DEFAULTS, 'unlock_all': 0, 'unlocks': {}}
 
 
+def load_google_cache():
+    """與 radius-ssid-policy 相同：沒有設定檔或內容異常＝未啟用。"""
+    try:
+        with open(GOOGLE_CACHE_FILE, encoding='utf-8') as f:
+            raw = json.load(f)
+        config = {'enabled': raw['enabled'] is True, 'minutes': int(raw['minutes']), 'epoch': int(raw['epoch'])}
+        if 1 <= config['minutes'] <= MAX_GOOGLE_CACHE_MINUTES and config['epoch'] >= 0:
+            return config
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return dict(GOOGLE_CACHE_DEFAULTS)
+
+
 def auth_lockout_active(config=None):
     """目前鎖定中的帳號（扣掉管理者已解除的）。資料庫由 FreeRADIUS 寫入，這裡只讀。"""
     config = config or load_auth_lockout()
@@ -608,10 +626,11 @@ def open_db():
                  'ssid TEXT NOT NULL, called TEXT NOT NULL, ip TEXT NOT NULL, nas_ip TEXT NOT NULL, kind TEXT NOT NULL, reason TEXT NOT NULL)')
     conn.execute('CREATE INDEX IF NOT EXISTS auth_failures_ts ON auth_failures (ts DESC, id DESC)')
     create_ad_devices(conn)
-    for table in ('logins', 'ad_logins'):
-        if 'called' not in [row[1] for row in conn.execute(f'PRAGMA table_info({table})')]:
+    for table, column, kind in (('logins', 'called', "TEXT NOT NULL DEFAULT ''"), ('ad_logins', 'called', "TEXT NOT NULL DEFAULT ''"),
+                                ('google_logins', 'cached', 'INTEGER NOT NULL DEFAULT 0')):
+        if column not in [row[1] for row in conn.execute(f'PRAGMA table_info({table})')]:
             try:
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN called TEXT NOT NULL DEFAULT ''")
+                conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {kind}')
             except sqlite3.OperationalError as e:
                 # 另一個執行緒剛好先加好
                 if 'duplicate column' not in str(e):
@@ -705,8 +724,14 @@ def parse_ad_login_line(line):
 
 
 def parse_google_login_line(line):
-    """帳號是通過 Google 驗證的完整 email，轉小寫保存。"""
-    parts = line.split('|', 5)
+    """帳號是通過 Google 驗證的完整 email，轉小寫保存。最後一個回傳值：1 是用登入快取通過、0 是向 Google 驗證。
+    0.8.10 以前的格式在 Called-Station-Id 前面沒有 google／cache 這一欄。"""
+    parts = line.split('|', 6)
+    cached = 0
+    if len(parts) == 7 and parts[5] in ('google', 'cache'):
+        cached = int(parts.pop(5) == 'cache')
+    else:
+        parts = line.split('|', 5)
     if len(parts) != 6 or not re.fullmatch(r'[0-9]{1,12}', parts[0]):
         return None
     try:
@@ -718,7 +743,7 @@ def parse_google_login_line(line):
     mac = parts[2].upper()
     if not re.fullmatch(r'[^\s@|]{1,64}@[^\s@|]{1,190}', account) or (mac and not MAC_RE.fullmatch(mac)):
         return None
-    return account, int(parts[0]), mac, ip, nas_ip, clean_called(parts[5])
+    return account, int(parts[0]), mac, ip, nas_ip, clean_called(parts[5]), cached
 
 
 def parse_proxy_login_line(line):
@@ -828,7 +853,7 @@ def ingest_logins():
                     if name.startswith('google-'):
                         parsed = parse_google_login_line(line)
                         if parsed:
-                            conn.execute('INSERT INTO google_logins (account, ts, mac, ip, nas_ip, called) VALUES (?, ?, ?, ?, ?, ?)', parsed)
+                            conn.execute('INSERT INTO google_logins (account, ts, mac, ip, nas_ip, called, cached) VALUES (?, ?, ?, ?, ?, ?, ?)', parsed)
                         continue
                     if name.startswith('fail-'):
                         parsed = parse_fail_line(line)
@@ -1926,14 +1951,16 @@ def account_logins_json(table, account):
     retention = load_settings()['login_retention']
     conn = open_db()
     try:
-        rows = conn.execute(f'SELECT ts, ip, mac, called, nas_ip FROM {table} WHERE account = ? ORDER BY ts DESC, id DESC LIMIT ?', (account, retention)).fetchall()
+        cached = 'cached' if table == 'google_logins' else '0'
+        rows = conn.execute(f'SELECT ts, ip, mac, called, nas_ip, {cached} FROM {table} WHERE account = ? ORDER BY ts DESC, id DESC LIMIT ?', (account, retention)).fetchall()
     finally:
         conn.close()
     index = ap_index()
     return jsonify(ok=True, retention=retention, rows=[
         {'time': datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M:%S'), 'ip': ip, 'mac': mac,
          'ap_name': ap_name_for(called, ip, nas_ip, index),
-         'ap_mac': split_called(called)[0], 'ssid': split_called(called)[1]} for ts, ip, mac, called, nas_ip in rows])
+         'ap_mac': split_called(called)[0], 'ssid': split_called(called)[1], 'via': '登入快取' if hit else 'Google'}
+        for ts, ip, mac, called, nas_ip, hit in rows], cached=sum(row[5] for row in rows))
 
 
 @app.route('/google/logins')
@@ -1962,7 +1989,42 @@ def settings_limit_args(limit, **overrides):
             'window_hours': limit['window_hours'], 'window_choices': DEVICE_WINDOW_CHOICES,
             'next_reset': device_window(limit['window_hours'])[1].strftime('%m-%d %H:%M'),
             'fail_days': load_settings()['fail_retention_days'], 'max_fail_days': MAX_FAIL_RETENTION_DAYS,
+            'google_cache': load_google_cache(), 'max_cache_minutes': MAX_GOOGLE_CACHE_MINUTES, 'google_enabled': load_settings().get('google_enabled', False),
             'lockout': load_auth_lockout(), 'lockout_ranges': AUTH_LOCKOUT_RANGES, 'locked': auth_lockout_active(), **overrides}
+
+
+@app.route('/google-cache', methods=['POST'])
+@require_login
+def google_cache_save():
+    """儲存 Google 登入快取的開關與時間，或立即清除（action=clear）。只要有變更就換 epoch，之前存的快取全部對不到＝失效。"""
+    clear = request.form.get('action') == 'clear'
+    with _device_limit_lock:
+        config = load_google_cache()
+        if clear:
+            values = {k: config[k] for k in ('enabled', 'minutes')}
+        else:
+            text = request.form.get('minutes', '').strip()
+            if not re.fullmatch(r'[0-9]{1,4}', text) or not 1 <= int(text) <= MAX_GOOGLE_CACHE_MINUTES:
+                flash(f'快取時間必須是 1 到 {MAX_GOOGLE_CACHE_MINUTES} 分鐘的數字，Google 登入快取未變更', 'error')
+                return redirect('/settings#google-cache')
+            values = {'enabled': request.form.get('enabled') == '1', 'minutes': int(text)}
+        before = {k: config[k] for k in values}
+        if not clear and values == before:
+            flash('Google 登入快取沒有變更', 'success')
+            return redirect('/settings#google-cache')
+        try:
+            save_radius_json(GOOGLE_CACHE_FILE, {**values, 'epoch': max(int(time.time()), config['epoch'] + 1)})
+        except OSError as e:
+            logging.error(f'save google cache failed: {e}')
+            flash('無法儲存，Google 登入快取未變更', 'error')
+            return redirect('/settings#google-cache')
+    log_change({'op': 'GOOGLE_CACHE_CLEAR'} if clear else {'op': 'GOOGLE_CACHE', 'before': before, 'after': values})
+    logging.info(f"GOOGLE_CACHE - {'clear' if clear else f'{before} -> {values}'} | User: {session.get('user')}")
+    if clear:
+        flash('已清除 Google 登入快取，之後的登入都會重新向 Google 驗證', 'success')
+    else:
+        flash(f"Google 登入快取已啟用，時間 {values['minutes']} 分鐘，立即生效" if values['enabled'] else 'Google 登入快取已關閉，立即生效', 'success')
+    return redirect('/settings#google-cache')
 
 
 @app.route('/auth-lockout/settings', methods=['POST'])
@@ -3051,7 +3113,8 @@ def ap_list():
 
 AP_LOGIN_LIMIT = 200
 # 成功紀錄的來源：資料表、驗證方式、帳號欄位（名單 MAC 認證沒有帳號）
-AP_LOGIN_SOURCES = (('logins', '名單', "''"), ('ad_logins', 'AD', 'account'), ('google_logins', 'Google', 'account'), ('proxy_logins', 'Proxy', 'account'))
+AP_LOGIN_SOURCES = (('logins', "'名單'", "''"), ('ad_logins', "'AD'", 'account'),
+                    ('google_logins', "CASE WHEN cached THEN 'Google（快取）' ELSE 'Google' END", 'account'), ('proxy_logins', "'Proxy'", 'account'))
 
 
 def ap_login_keys(conn, tables, name):
@@ -3081,7 +3144,7 @@ def ap_logins():
     try:
         if kind == 'ok':
             match = ap_login_keys(conn, [s[0] for s in AP_LOGIN_SOURCES], ap['name'])
-            union = ' UNION ALL '.join(f"SELECT ts, '{label}' AS method, mac, {account} AS account, called, ip FROM {table} WHERE {match}"
+            union = ' UNION ALL '.join(f"SELECT ts, {label} AS method, mac, {account} AS account, called, ip FROM {table} WHERE {match}"
                                        for table, label, account in AP_LOGIN_SOURCES)
             total, recent, devices = conn.execute(f'SELECT COUNT(*), COUNT(CASE WHEN ts >= ? THEN 1 END), COUNT(DISTINCT NULLIF(mac, \'\')) FROM ({union})',
                                                   (day_ago,)).fetchone()

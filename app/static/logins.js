@@ -12,6 +12,8 @@
                    { title: 'AP MAC', key: 'ap_mac', className: 'mono' },
                    { title: 'SSID', key: 'ssid' }];
 
+    var VIA = { title: '驗證', key: 'via', className: 'nowrap' };
+
     function cell(row, tag, text, className) {
         var c = document.createElement(tag);
         c.textContent = text;
@@ -30,8 +32,6 @@
         var head = $('logins-head');
         $('logins-device').textContent = label;
         head.textContent = '';
-        var headRow = head.insertRow();
-        COLUMNS.forEach(function (column) { cell(headRow, 'th', column.title); });
         body.textContent = '';
         $('logins-note').textContent = '讀取中…';
         $('logins-error').hidden = true;
@@ -47,9 +47,13 @@
             return res.json();
         }).then(function (data) {
             if (!data.ok) { failed(data.errors.join('、')); return; }
+            // 有用過登入快取的 Google 帳號才多顯示「驗證」欄
+            var columns = data.cached ? COLUMNS.concat([VIA]) : COLUMNS;
+            var headRow = head.insertRow();
+            columns.forEach(function (column) { cell(headRow, 'th', column.title); });
             data.rows.forEach(function (item) {
                 var tr = body.insertRow();
-                COLUMNS.forEach(function (column) { cell(tr, 'td', item[column.key] || '未記錄', column.className); });
+                columns.forEach(function (column) { cell(tr, 'td', item[column.key] || '未記錄', column.className); });
             });
             $('logins-wrap').hidden = data.rows.length === 0;
             $('logins-empty').hidden = data.rows.length !== 0;

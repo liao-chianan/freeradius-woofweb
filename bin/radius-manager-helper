@@ -75,7 +75,7 @@ INSTALL_PARTS = ('app', 'bin', 'freeradius', 'systemd', 'migrations', 'VERSION',
 VERSION_RE = re.compile(r'[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}')
 BACKUP_ID_RE = re.compile(r'[0-9]{8}-[0-9]{6}-[0-9A-Za-z._-]{1,32}')
 RESULT_MAX_AGE = 3600
-ENABLED_MODS = ('adauth_log', 'auth_lockout', 'device_limit', 'failauth_log', 'googleauth_log', 'group_policy', 'ldap_google', 'macauth_log', 'proxy_filter',
+ENABLED_MODS = ('adauth_log', 'auth_lockout', 'device_limit', 'failauth_log', 'google_cache', 'googleauth_log', 'group_policy', 'ldap_google', 'macauth_log', 'proxy_filter',
                 'proxy_pap', 'proxyauth_log', 'ssid_policy')
 TEMPLATE_MODS = ENABLED_MODS + ('eap', 'files', 'mschap')
 
@@ -1213,7 +1213,7 @@ CONFIG_FILES = (
     (KRB5_CONF, 'etc/krb5.conf'),
 )
 MACAUTH_DIR = '/var/log/freeradius/macauth'
-MACAUTH_SETTINGS = ('ssid-rules.json', 'device-limit.json', 'auth-lockout.json', 'group-policy.json', 'blacklist.json', 'group-vlan.json', 'proxy-filter.json')
+MACAUTH_SETTINGS = ('ssid-rules.json', 'device-limit.json', 'auth-lockout.json', 'group-policy.json', 'blacklist.json', 'group-vlan.json', 'proxy-filter.json', 'google-cache.json')
 
 
 def build_config_archive(dest):

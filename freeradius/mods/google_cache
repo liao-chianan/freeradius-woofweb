@@ -1,0 +1,15 @@
+# radius-manager: Google 帳號登入快取，由 inner-tunnel 的 Auth-Type PAP 在 Google SSID 使用。開關與時間在網頁的系統設定，預設不使用。
+# 只放在記憶體，重啟 FreeRADIUS 就清空，不寫入磁碟。鍵值是「清除代號＋帳號＋密碼」的 SHA-256，不保存密碼本身；
+# 由 inner-tunnel 先算好放在 control:Tmp-String-4（sha256 由 expr 模組提供，寫在這裡會因為載入順序而無法啟動）。
+# 密碼不同就對不到，一定會去問 Google。
+# 只快取成功的結果。DN 要一起存：機構限制與額外 VLAN 靠它判斷，沒有 DN 時機構限制會放行。
+# ttl 只是上限，每筆實際的有效時間由 Cache-TTL 指定，從向 Google 驗證成功時起算，使用快取不會延長。
+cache google_cache {
+	driver = "rlm_cache_rbtree"
+	key = "%{control:Tmp-String-4}"
+	ttl = 3600
+	add_stats = no
+	update {
+		&control:LDAP-UserDn := &control:LDAP-UserDn
+	}
+}

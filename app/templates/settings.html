@@ -38,6 +38,30 @@
         <button type="submit" class="btn primary">儲存</button>
     </form>
 </section>
+<section class="card section span-2" id="google-cache">
+    <h2>Google 登入快取</h2>
+    <p class="muted">Google Secure LDAP 對整個機構有查詢頻率上限，很多裝置同時連線（例如上課鐘響）時可能超過而登入失敗。
+        開啟後，同一組 Google 帳號與密碼驗證成功過，在設定的時間內再次登入（重新連線、換 AP、同帳號的另一台裝置）就不再詢問 Google。
+        只影響 Google 帳號，AD、名單與 Proxy 不受影響。立即生效，不需重啟 FreeRADIUS。</p>
+    {% if not google_enabled %}<p class="muted">目前尚未設定 Google 帳號驗證，這項設定要等 Google 啟用後才有作用。</p>{% endif %}
+    <form method="POST" action="{{ base }}/google-cache" class="stack">
+        <label class="check"><input type="checkbox" name="enabled" value="1" {{ 'checked' if google_cache.enabled }}>
+            <span>啟用 Google 登入快取{% if not google_cache.enabled %}（目前未啟用）{% endif %}</span></label>
+        <label>快取時間（分鐘）
+            <input name="minutes" inputmode="numeric" value="{{ google_cache.minutes }}" required>
+            <small class="muted">1 到 {{ max_cache_minutes }}（24 小時），預設 60。從向 Google 驗證成功時起算，期間內使用不會延長。</small></label>
+        <button type="submit" class="btn primary">儲存 Google 登入快取</button>
+    </form>
+    <ul class="muted">
+        <li><b>在 Google 停用帳號、改密碼或移動機構，最久要等快取時間過了才會生效</b>，改過的密碼在這之前舊的也還能用。要立即擋下請把帳號加入 <a href="{{ base }}/google">Google 帳號</a>頁的黑名單，或按下面的清除快取。</li>
+        <li>黑名單、機構限制、額外 VLAN、裝置數限制與登入紀錄照常執行；登入紀錄會標示這次是問 Google 還是用快取。</li>
+        <li>只快取登入成功的結果，密碼錯誤每次都會問 Google；要減少猜密碼用掉的配額，請開啟下面的密碼錯誤鎖定。</li>
+        <li>快取只放在記憶體，不保存密碼本身。FreeRADIUS 重新啟動時會清空，包括修改放行裝置清單的時候。</li>
+    </ul>
+    {% if google_cache.enabled %}
+    <form method="POST" action="{{ base }}/google-cache"><input type="hidden" name="action" value="clear"><button type="submit" class="btn">立即清除快取</button></form>
+    {% endif %}
+</section>
 <section class="card section span-2" id="auth-lockout">
     <h2>密碼錯誤鎖定</h2>
     <p class="muted">同一個 AD 或 Google 帳號在短時間內密碼錯誤太多次，就暫時拒絕這個帳號的 Wi-Fi 登入，鎖定期間<b>不再把密碼送去 AD 或 Google</b>：

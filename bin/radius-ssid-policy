@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """SSID 規則：radius-ssid-policy <macauth 目錄> [Called-Station-Id 的 hex]。由 FreeRADIUS 在 authorize 呼叫。
-輸出「驗證方式|VLAN」，Proxy 代理另加「|PEAP」或「|TTLS」（外層要先提議的方式），驗證方式為 mac、ad、google、proxy 或 reject，VLAN 可為空。規則由上而下，第一個關鍵字吻合的生效（不分大小寫）。
+輸出「驗證方式|VLAN」，Proxy 代理另加「|PEAP」或「|TTLS」（外層要先提議的方式），
+Google 有開啟登入快取時另加「|秒數:清除代號」，驗證方式為 mac、ad、google、proxy 或 reject，VLAN 可為空。規則由上而下，第一個關鍵字吻合的生效（不分大小寫）。
 任何錯誤都不輸出，FreeRADIUS 改用內建判斷（SSID 結尾是 Device 用名單，其他用 AD）：這支程式壞掉不可讓全校無法登入。"""
 import json
 import os
@@ -27,6 +28,21 @@ def proxy_outer(directory):
         return 'PEAP'
 
 
+def google_cache(directory):
+    """有開啟 Google 登入快取時回傳「|秒數:清除代號」。沒有設定、未開啟或檔案異常都不使用快取，每次問 Google。"""
+    try:
+        with open(os.path.join(directory, 'google-cache.json'), encoding='utf-8') as f:
+            config = json.load(f)
+        minutes, epoch = int(config['minutes']), int(config['epoch'])
+        if config['enabled'] is True and 1 <= minutes <= 1440 and epoch >= 0:
+            return f'|{minutes * 60}:{epoch}'
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        print(f'radius-ssid-policy: google-cache.json: {e}', file=sys.stderr)
+    return ''
+
+
 def decide(directory, called):
     with open(os.path.join(directory, 'ssid-rules.json'), encoding='utf-8') as f:
         config = json.load(f)
@@ -43,6 +59,8 @@ def decide(directory, called):
         raise ValueError(vlan)
     if auth == 'proxy':
         return f'proxy|{vlan}|{proxy_outer(directory)}'
+    if auth == 'google':
+        return f'google|{vlan}{google_cache(directory)}'
     return f'{auth}|{vlan}'
 
 

@@ -291,7 +291,7 @@ rewrite_calling_station_id
 			&Tmp-String-1 := "%{%{ssid_policy:/usr/local/sbin/radius-ssid-policy ${logdir}/macauth %{hex:&Called-Station-Id}}:-legacy}"
 		}
 	}
-	if (&session-state:Tmp-String-1 =~ /^(mac|ad|google|proxy|reject)\|([0-9]*)(\|(PEAP|TTLS))?$/) {
+	if (&session-state:Tmp-String-1 =~ /^(mac|ad|google|proxy|reject)\|([0-9]*)(\|(PEAP|TTLS|[0-9]+:[0-9]+))?$/) {
 		update control {
 			&Tmp-String-1 := "%{1}"
 			&Tmp-String-2 := "%{2}"
@@ -756,6 +756,7 @@ post-auth {
 		}
 		update session-state {
 			&Tmp-String-4 !* ANY
+			&Tmp-String-8 !* ANY
 		}
 		ok
 	}
